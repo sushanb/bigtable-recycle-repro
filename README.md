@@ -102,7 +102,9 @@ go tool pprof -inuse_space -diff_base /tmp/baseline.pb.gz /tmp/later.pb.gz
 # (pprof) list applyRouteConfigUpdateLocked
 ```
 
-A typical 10-minute window (50 channels, recycle every 30 s) on a `us-central1-a` VM looked like this:
+**See [`docs/example-run.md`](docs/example-run.md) for a full annotated 1-hour sample run** (60 captures + pprof diff bookends checked in under `docs/`). Headline: over 60 minutes with 50 channels recycling every 30 s, `heap_sys` climbed from **83 MiB → 447 MiB** (+437%). Goroutine count stayed flat (~1600), confirming the leak is retained heap rather than goroutine accumulation. The pprof diff fingers `grpc/internal/xds/*` and `grpc/balancer/rls/*` symbols — exactly the family the original issue's traces pointed at.
+
+A faster 10-minute sanity check on the same setup looked like:
 
 | t | pings OK | goroutines | heap_alloc | heap_inuse | heap_sys |
 |---|---|---|---|---|---|
@@ -110,19 +112,7 @@ A typical 10-minute window (50 channels, recycle every 30 s) on a `us-central1-a
 | 5 min | 2500 | 1574 | 93.7 MiB | 104.6 MiB | 119.9 MiB |
 | 10 min | 5001 | 1579 | 61.0 MiB | 106.3 MiB | **137.4 MiB** |
 
-`heap_sys` grew from **81 MiB → 137 MiB** (+56 MiB, +69 %). `heap_alloc` oscillates because GC runs between samples — `heap_sys` is the cleaner signal because it only grows when the runtime cannot release pages back to the OS.
-
-`pprof -diff_base` shows the growth concentrated in grpc-go's xDS subsystem:
-
-| Δ inuse | symbol |
-|---|---|
-| +2.0 MiB | `google.golang.org/grpc/internal/xds/xdsdepmgr.(*DependencyManager).applyRouteConfigUpdateLocked` |
-| +2.0 MiB | `google.golang.org/grpc/internal/grpcsync.NewCallbackSerializer` |
-| +1.5 MiB | `google.golang.org/grpc/internal/xds/resolver.(*xdsResolver).sendNewServiceConfig` |
-| +1.5 MiB | `google.golang.org/grpc/balancer/rls/internal/keys.MakeBuilderMap` |
-| +1.5 MiB | `slices.Clone[...resolver.Address...]` (xDS endpoint list copies) |
-
-These match the symbols in the original issue's heap traces (`xds/xdsclient/xdsresource.parseEndpoints`, `(*adsStreamImpl).runner`).
+`heap_sys` is the cleanest signal: it only grows when the runtime cannot release pages back to the OS. `heap_alloc` oscillates because GC runs between samples.
 
 ## A/B controls
 
